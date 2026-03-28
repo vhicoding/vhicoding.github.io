@@ -456,42 +456,70 @@ function checkAuth() {
 const API_URL = 'https://script.google.com/macros/s/AKfycbz9V1jfAVZoBUPUpuMtm5pFjAp6iBs79riJ4dc-7dAkqaJXdJvBgOPf1Tws4xtb0qpJOg/exec';
 
 // ── DB HELPERS ──
+// ── CORS-SAFE DB HELPERS ──
 async function dbGet(sheet) {
   try {
-    const res = await fetch(`${API_URL}?action=get&sheet=${sheet}`);
-    const records = await res.json();
+    const url = `${API_URL}?action=get&sheet=${encodeURIComponent(sheet)}&t=${Date.now()}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+    });
+    const text = await res.text();
+    const records = JSON.parse(text);
     return Array.isArray(records) ? records.map(r => {
-      ['id','feePaid','totalFee','fee','maxSeats','enrolled'].forEach(k=>{if(r[k]!==undefined&&r[k]!=='')r[k]=+r[k];});
+      ['id','feePaid','totalFee','fee','maxSeats','enrolled'].forEach(k=>{
+        if(r[k]!==undefined && r[k]!=='') r[k]=+r[k];
+      });
       return r;
     }) : [];
-  } catch(e){console.error(e);return[];}
+  } catch(e) {
+    console.error('dbGet error:', sheet, e);
+    return [];
+  }
 }
-async function dbAdd(sheet,record){
-  try{await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'add',sheet,record})});}catch(e){console.error(e);}
+
+async function dbPost(payload) {
+  try {
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {'Content-Type': 'text/plain'},
+      body: JSON.stringify(payload)
+    });
+    const text = await res.text();
+    return JSON.parse(text);
+  } catch(e) {
+    console.error('dbPost error:', e);
+    return {error: e.message};
+  }
 }
-async function dbUpdate(sheet,record){
-  try{await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'update',sheet,record})});}catch(e){console.error(e);}
+
+async function dbAdd(sheet, record) {
+  return await dbPost({action:'add', sheet, record});
 }
-async function dbDelete(sheet,id){
-  try{await fetch(API_URL,{method:'POST',body:JSON.stringify({action:'delete',sheet,record:{id}})});}catch(e){console.error(e);}
+async function dbUpdate(sheet, record) {
+  return await dbPost({action:'update', sheet, record});
+}
+async function dbDelete(sheet, id) {
+  return await dbPost({action:'delete', sheet, record:{id}});
 }
 function showLoading(msg='Saving...'){document.getElementById('loadingOverlay').style.display='flex';document.getElementById('loadingMsg').textContent=msg;}
 function hideLoading(){document.getElementById('loadingOverlay').style.display='none';}
 
 // ── DEFAULT SEED DATA ──
 const DEFAULT_COURSES = [
-  {id:1,name:'CPC',type:'Certification',duration:'3 Months',fee:12000},
+  {id:1,name:'CPC',type:'Certification',duration:'3 Months',fee:20000},
   {id:2,name:'CIC',type:'Certification',duration:'3 Months',fee:10000},
   {id:3,name:'COC',type:'Certification',duration:'3 Months',fee:11000},
   {id:4,name:'CCS',type:'Certification',duration:'3 Months',fee:10000},
-  {id:5,name:'IPDRG',type:'Specialty',duration:'6 Weeks',fee:7000},
-  {id:6,name:'Surgery',type:'Specialty',duration:'6 Weeks',fee:7500},
-  {id:7,name:'Cardiology',type:'Specialty',duration:'6 Weeks',fee:8000},
+  {id:5,name:'IPDRG',type:'Specialty',duration:'6 Weeks',fee:15000},
+  {id:6,name:'Surgery',type:'Specialty',duration:'6 Weeks',fee:10000},
+  {id:7,name:'Cardiology',type:'Specialty',duration:'6 Weeks',fee:7000},
   {id:8,name:'Radiology',type:'Specialty',duration:'6 Weeks',fee:7000},
   {id:9,name:'HCC',type:'Specialty',duration:'4 Weeks',fee:6000},
-  {id:10,name:'E&M-IP/OP',type:'Specialty',duration:'4 Weeks',fee:6500},
-  {id:11,name:'ED-Profee/Facility',type:'Specialty',duration:'4 Weeks',fee:6500},
-  {id:12,name:'Interventional Radiology',type:'Specialty',duration:'6 Weeks',fee:7500},
+  {id:10,name:'E&M-IP/OP',type:'Specialty',duration:'4 Weeks',fee:7000},
+  {id:11,name:'ED-Profee/Facility',type:'Specialty',duration:'4 Weeks',fee:7000},
+  {id:12,name:'Interventional Radiology',type:'Specialty',duration:'6 Weeks',fee:10000},
 ];
 
 // ── IN-MEMORY CACHE ──
@@ -502,24 +530,45 @@ let editingType = null;
 
 // ── LOAD ALL DATA FROM SHEETS ──
 async function loadAllData() {
-  showLoading('Loading data from Google Sheets...');
+  showLoading('Connecting to Google Sheets...');
   try {
-    const [students, batches, courses, enquiries, logins] = await Promise.all([
-      dbGet('students'), dbGet('batches'), dbGet('courses'), dbGet('enquiries'), dbGet('logins')
-    ]);
-    data.students  = students;
-    data.batches   = batches;
+    document.getElementById('loadingMsg').textContent = 'Loading students...';
+    const students = await dbGet('students');
+    data.students = students;
+
+    document.getElementById('loadingMsg').textContent = 'Loading batches...';
+    const batches = await dbGet('batches');
+    data.batches = batches;
+
+    document.getElementById('loadingMsg').textContent = 'Loading courses...';
+    const courses = await dbGet('courses');
+
+    document.getElementById('loadingMsg').textContent = 'Loading enquiries...';
+    const enquiries = await dbGet('enquiries');
     data.enquiries = enquiries;
-    data.logins    = logins;
-    // seed courses if empty
-    if(courses.length === 0) {
+
+    document.getElementById('loadingMsg').textContent = 'Loading student logins...';
+    const logins = await dbGet('logins');
+    data.logins = logins;
+
+    // Seed courses if Google Sheet is empty
+    if(!courses || courses.length === 0) {
+      document.getElementById('loadingMsg').textContent = 'Setting up courses...';
       data.courses = DEFAULT_COURSES;
-      for(const c of DEFAULT_COURSES) await dbAdd('courses', c);
+      for(const c of DEFAULT_COURSES) {
+        await dbAdd('courses', c);
+      }
     } else {
       data.courses = courses;
     }
+
+    document.getElementById('loadingMsg').textContent = 'Done!';
   } catch(e) {
-    console.error('Load error', e);
+    console.error('Load error:', e);
+    document.getElementById('loadingMsg').textContent = 'Connection error — showing offline mode';
+    // Fallback to default courses if connection fails
+    data.courses = DEFAULT_COURSES;
+    setTimeout(hideLoading, 2000);
   }
   hideLoading();
   renderDashboard();
